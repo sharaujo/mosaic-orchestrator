@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "target": "x86_64-unknown-linux-gnu",
-  "noticeSHA256": "f5ffb12a59988a0a04e74b244797e737f735b57c2f1e48ccd507d974ff6a05cd",
+  "noticeSHA256": "790e6d2bec288e57c52a77b5060419f6a17b12b9b6d0200f32a761153d65fce0",
   "packages": [
     {
       "ecosystem": "npm",
@@ -18805,7 +18805,7 @@
     },
     {
       "path": "components.json",
-      "sha256": "2623557fd33b30d9192a669f9c625e863b964093d4696091378617b346f86973"
+      "sha256": "1df237556509da3b8b6165b8e9175f5d100b77547d49fc176123977a9378a972"
     },
     {
       "path": "dependency-sources.json",
@@ -18889,7 +18889,7 @@
     },
     {
       "path": "inventory.json",
-      "sha256": "273746e110579ca33832b49df7ecf9d5e4b9fe9504a2b050132f71619b4162f0"
+      "sha256": "deb360e0b105de11cd11e6256cab05b05d846344a4020cb3f55546fe752e8b58"
     },
     {
       "path": "mosaico/LICENSE",

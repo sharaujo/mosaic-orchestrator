@@ -13,7 +13,7 @@
     "package-lock.json": "f1042138b9701fb474e7170b380c160a9acbff31a72ca0c57d87317369490cab",
     "src-tauri/Cargo.lock": "ab8e7a0c3d99d77fdc24cc356b3d823b6bf0da0959d6abe7755ecf72bc3deb87",
     "src-tauri/Cargo.toml": "edbafd579627953ee2abee64d33d02f33609344c45a09444e49ae0d06ecce0a2",
-    "THIRD_PARTY_LICENSES_LINUX/components.json": "2623557fd33b30d9192a669f9c625e863b964093d4696091378617b346f86973",
+    "THIRD_PARTY_LICENSES_LINUX/components.json": "1df237556509da3b8b6165b8e9175f5d100b77547d49fc176123977a9378a972",
     "THIRD_PARTY_LICENSES_LINUX/overrides.json": "9c1747dfdc38e6959b6c92cd602816619baf0f64b79da5799b3e394514e8989e"
   },
   "npm": [
@@ -53507,10 +53507,10 @@
       },
       {
         "id": "bzip2",
-        "name": "libbzip2 (bzip2-sys bindings; system libbz2 linked dynamically)",
+        "name": "libbzip2",
         "version": "1.0.8",
         "license": "bzip2-1.0.6",
-        "redistributed": false,
+        "redistributed": true,
         "status": "CLEAR WITH NOTICE",
         "legalFiles": [
           "cargo/bzip2-sys-0.1.13_1.0.8/LICENSE-APACHE",
@@ -53518,7 +53518,7 @@
           "cargo/bzip2-sys-0.1.13_1.0.8/bzip2-1.0.8/LICENSE"
         ],
         "sourceFiles": [],
-        "obligation": "SYSTEM DEPENDENCY: on Linux bzip2-sys links the distribution libbz2.so.1.0 dynamically (declared as libbz2-1.0 in the DEB Depends); the C library is not copied into the DEB. The crate bindings keep their original notices."
+        "obligation": "The release build (Ubuntu 22.04 runner without libbz2 headers) compiles the vendored bzip2 1.0.8 statically through bzip2-sys; preserve the full Julian Seward custom permissive notice and original-source attribution. A build host that provides libbz2 headers links the distribution libbz2.so.1.0 instead, which the DEB also declares as libbz2-1.0."
       },
       {
         "id": "ring",
