@@ -4,7 +4,7 @@ Notable user-facing changes to **mosAIco** are documented here. The format is ba
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/). Dates use UTC.
 
-The application currently identifies itself as version 1.7.6. Sections before 1.7.6 document
+The application currently identifies itself as version 1.7.7. Sections before 1.7.6 document
 development history; v1.7.6 is the first public installer release.
 
 > **Rule:** every feature addition, change, or removal must be recorded under
@@ -13,7 +13,9 @@ development history; v1.7.6 is the first public installer release.
 
 ## [Unreleased]
 
-- Releases now include a Linux x64 `.deb` next to the Windows installers. It is built on Ubuntu 22.04 and depends on the distribution's WebKitGTK 4.1, GTK 3, ALSA, `xclip` and `wl-clipboard`. No AppImage is published yet.
+## [1.7.7] - 2026-11-29
+
+- Releases now include a Linux x64 `.deb` next to the Windows installers. It is built on Ubuntu 22.04 and depends on the distribution's WebKitGTK 4.1, GTK 3, ALSA, libbz2, D-Bus, `xclip` and `wl-clipboard`. No AppImage is published yet.
 - The Linux package carries its own third-party notices, original license texts and corresponding source, without the Windows-only Microsoft, NSIS and WiX terms. Releases verify the DEB's metadata and legal payload, and smoke-test it, before publication.
 - The Windows and Linux builds upload into one draft release, and a single final step verifies every asset and the release notes before publishing.
 - Linux clipboard reads now accept the X11 `UTF8_STRING` format produced by `xclip`.

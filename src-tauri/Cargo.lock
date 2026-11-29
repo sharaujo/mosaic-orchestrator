@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "mosaico"
-version = "1.7.6"
+version = "1.7.7"
 dependencies = [
  "base64 0.22.1",
  "cc",
