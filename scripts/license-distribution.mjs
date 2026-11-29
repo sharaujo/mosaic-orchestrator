@@ -28,6 +28,54 @@ const slash = (path) => path.replaceAll('\\', '/')
 const packageKey = (item) =>
   `${item.name.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}-${item.version.replaceAll(/[^a-zA-Z0-9._-]/g, '_')}`
 
+const sharedComponents = ['mosaico', 'sherpa', 'onnxruntime', 'utf8proc', 'fbank', 'eigen', 'fonts']
+const sourceResource = 'target/license-source/mosaico-source.zip'
+
+/**
+ * One legal profile per shipped platform. Each profile owns its notices, legal directory and
+ * release config, so Windows-only obligations never leak into Linux packages and vice versa.
+ */
+export const licenseProfiles = {
+  windows: {
+    id: 'windows',
+    label: 'Windows',
+    target: 'x86_64-pc-windows-msvc',
+    directory: 'THIRD_PARTY_LICENSES',
+    notices: 'THIRD-PARTY-NOTICES.md',
+    config: 'src-tauri/tauri.release.json',
+    nativeGeneration: 'sherpa-onnx-2.0.1-win-x64-static-MT-Release-lib',
+    licenseFile: '../THIRD_PARTY_LICENSES/WINDOWS-TERMS.rtf',
+    components: [...sharedComponents, 'webview2', 'nsis', 'wix', 'msvc'],
+    forbiddenComponents: [],
+    forbiddenPaths: [],
+  },
+  linux: {
+    id: 'linux',
+    label: 'Linux',
+    target: 'x86_64-unknown-linux-gnu',
+    directory: 'THIRD_PARTY_LICENSES_LINUX',
+    notices: 'THIRD-PARTY-NOTICES-LINUX.md',
+    config: 'src-tauri/tauri.release.linux.json',
+    nativeGeneration: 'sherpa-onnx-2.0.1-linux-x64-static-lib',
+    licenseFile: null,
+    components: [...sharedComponents, 'linux-system'],
+    forbiddenComponents: ['webview2', 'nsis', 'nsis-utils', 'wix', 'msvc'],
+    forbiddenPaths: [
+      /^webview2\//,
+      /^installers\//,
+      /^WINDOWS-TERMS\./,
+      /^native\/msvc-runtime\//,
+      /^sources\/(?:nsis|wix)-/,
+    ],
+  },
+}
+
+export function licenseProfile(id = 'windows') {
+  const profile = Object.hasOwn(licenseProfiles, id) ? licenseProfiles[id] : undefined
+  ensure(profile, `Unknown license profile: ${id}`)
+  return profile
+}
+
 function inside(root, path) {
   const result = resolve(root, path)
   const rel = relative(root, result)
@@ -77,8 +125,8 @@ export function licenseInputDigest(root, path) {
   return sha256(body)
 }
 
-function validateSourceObligations(root, inventory, components) {
-  const directory = join(root, 'THIRD_PARTY_LICENSES')
+function validateSourceObligations(root, inventory, components, legal = 'THIRD_PARTY_LICENSES') {
+  const directory = join(root, legal)
   const selections = components.licenseSelections ?? {}
   const checksums = new Map(
     text(join(root, 'src-tauri/Cargo.lock'))
@@ -131,12 +179,17 @@ function validateSourceObligations(root, inventory, components) {
 }
 
 /** Copy upstream legal files without depending on minified bundle comments. */
-export function collectDistribution(root, inventory, rustRoots) {
-  const directory = join(root, 'THIRD_PARTY_LICENSES')
-  validateSourceObligations(root, inventory, json(join(directory, 'components.json')))
+export function collectDistribution(root, inventory, rustRoots, profile = licenseProfile()) {
+  const directory = join(root, profile.directory)
+  validateSourceObligations(
+    root,
+    inventory,
+    json(join(directory, 'components.json')),
+    profile.directory,
+  )
   const overrides = json(join(directory, 'overrides.json'))
   for (const name of ['npm', 'cargo']) {
-    const generated = inside(root, `THIRD_PARTY_LICENSES/${name}`)
+    const generated = inside(root, `${profile.directory}/${name}`)
     ensure(
       !existsSync(generated) || !lstatSync(generated).isSymbolicLink(),
       'Unsafe generated directory',
@@ -186,7 +239,7 @@ export function collectDistribution(root, inventory, rustRoots) {
   const manifest = {
     schema: 1,
     target: inventory.target,
-    noticeSHA256: sha256(text(join(root, 'THIRD-PARTY-NOTICES.md'))),
+    noticeSHA256: sha256(text(join(root, profile.notices))),
     packages,
     files,
   }
@@ -194,44 +247,39 @@ export function collectDistribution(root, inventory, rustRoots) {
 }
 
 /** Offline, platform-independent validation of the versioned distribution inputs. */
-export function validateDistribution(root = projectRoot) {
-  const directory = join(root, 'THIRD_PARTY_LICENSES')
+export function validateDistribution(root = projectRoot, profileId = 'windows') {
+  const profile = licenseProfile(profileId)
+  const directory = join(root, profile.directory)
   const inventory = json(join(directory, 'inventory.json'))
   const manifest = json(join(directory, 'distribution.json'))
   const components = json(join(directory, 'components.json'))
   ensure(
     inventory.schema === 3 &&
-      inventory.target === 'x86_64-pc-windows-msvc' &&
-      manifest.schema === 1,
+      inventory.target === profile.target &&
+      manifest.schema === 1 &&
+      manifest.target === profile.target &&
+      (profile.id === 'windows' || components.target === profile.target),
     'Unexpected license profile',
   )
   ensure(
-    components.nativeGeneration === 'sherpa-onnx-2.0.1-win-x64-static-MT-Release-lib' &&
-      components.onnxruntime === '1.28.2',
+    components.nativeGeneration === profile.nativeGeneration && components.onnxruntime === '1.28.2',
     'Unexpected native license generation',
   )
-  for (const id of [
-    'mosaico',
-    'sherpa',
-    'onnxruntime',
-    'utf8proc',
-    'fbank',
-    'eigen',
-    'fonts',
-    'webview2',
-    'nsis',
-    'wix',
-    'msvc',
-  ])
+  for (const id of profile.components)
     ensure(
       components.components.some((item) => item.id === id),
       `Missing component decision: ${id}`,
     )
+  for (const id of profile.forbiddenComponents)
+    ensure(
+      !components.components.some((item) => item.id === id),
+      `Component belongs to another platform profile: ${id}`,
+    )
   for (const [path, digest] of Object.entries(inventory.inputs))
     ensure(licenseInputDigest(root, path) === digest, `Stale license input: ${path}`)
-  validateSourceObligations(root, inventory, components)
+  validateSourceObligations(root, inventory, components, profile.directory)
   ensure(
-    sha256(text(join(root, 'THIRD-PARTY-NOTICES.md'))) === manifest.noticeSHA256,
+    sha256(text(join(root, profile.notices))) === manifest.noticeSHA256,
     'Consolidated notices changed; regenerate the distribution',
   )
   const actual = walkFiles(directory)
@@ -241,6 +289,11 @@ export function validateDistribution(root = projectRoot) {
     JSON.stringify(actual) === JSON.stringify(manifest.files.map((file) => file.path)),
     'Unexpected or missing legal resource files',
   )
+  for (const path of actual)
+    ensure(
+      !profile.forbiddenPaths.some((pattern) => pattern.test(path)),
+      `Legal resource belongs to another platform profile: ${path}`,
+    )
   for (const file of manifest.files)
     ensure(
       sha256(content(inside(directory, file.path))) === file.sha256,
@@ -274,25 +327,28 @@ export function validateDistribution(root = projectRoot) {
     ensure(lock.includes(`name = "${name}"\nversion = "2.0.1"`), `Unexpected ${name} version`)
   const config = {
     ...json(join(root, 'src-tauri/tauri.conf.json')).bundle,
-    ...json(join(root, 'src-tauri/tauri.release.json')).bundle,
+    ...json(join(root, profile.config)).bundle,
   }
   ensure(
-    config.resources?.['../THIRD-PARTY-NOTICES.md'] === 'THIRD-PARTY-NOTICES.md',
+    config.resources?.[`../${profile.notices}`] === 'THIRD-PARTY-NOTICES.md',
     'Notices are not mapped into the bundle root',
   )
   ensure(
-    config.resources?.['../THIRD_PARTY_LICENSES/'] === 'THIRD_PARTY_LICENSES/',
+    config.resources?.[`../${profile.directory}/`] === 'THIRD_PARTY_LICENSES/',
     'Legal directory is not mapped into the bundle',
   )
   ensure(
-    config.resources?.['target/license-source/mosaico-source.zip'] ===
-      'THIRD_PARTY_LICENSES/sources/mosaico-source.zip',
+    config.resources?.[sourceResource] === 'THIRD_PARTY_LICENSES/sources/mosaico-source.zip',
     'Corresponding-source archive is not mapped into the bundle',
   )
+  // Exactly one legal tree per package: a second mapping would ship another platform's terms.
   ensure(
-    config.licenseFile === '../THIRD_PARTY_LICENSES/WINDOWS-TERMS.rtf',
-    'Installer agreement is not configured',
+    Object.keys(config.resources).length === 3,
+    'Release profile maps unexpected bundle resources',
   )
+  if (profile.licenseFile)
+    ensure(config.licenseFile === profile.licenseFile, 'Installer agreement is not configured')
+  else ensure(!config.licenseFile, 'Windows installer agreement leaked into another profile')
   return { inventory, manifest, components }
 }
 
@@ -309,7 +365,7 @@ function sourceFiles(root) {
       .split('\0')
       .filter(Boolean)
       .filter((path) =>
-        /^(?:THIRD-PARTY-NOTICES\.md|THIRD_PARTY_LICENSES\/|scripts\/(?:license|inspect-msi)|src\/lib\/license)/.test(
+        /^(?:THIRD-PARTY-NOTICES(?:-LINUX)?\.md|THIRD_PARTY_LICENSES(?:_LINUX)?\/|scripts\/(?:license|inspect-msi)|src\/lib\/license)/.test(
           path,
         ),
       )
@@ -317,9 +373,11 @@ function sourceFiles(root) {
   } else {
     paths = json(join(root, 'SOURCE-MANIFEST.json')).files.map((file) => file.path)
   }
-  paths.push(
-    ...walkFiles(join(root, 'THIRD_PARTY_LICENSES')).map((path) => slash(relative(root, path))),
-  )
+  for (const profile of Object.values(licenseProfiles))
+    if (existsSync(join(root, profile.directory)))
+      paths.push(
+        ...walkFiles(join(root, profile.directory)).map((path) => slash(relative(root, path))),
+      )
   return [...new Set(paths)]
     .sort(compare)
     .filter((path) => !path.startsWith('src-tauri/target/'))
@@ -380,8 +438,8 @@ export function zipFiles(files) {
   return Buffer.concat([...entries, directory, end])
 }
 
-export function prepareSource(root = projectRoot) {
-  validateDistribution(root)
+export function prepareSource(root = projectRoot, profileId = 'windows') {
+  validateDistribution(root, profileId)
   const files = sourceFiles(root)
   const snapshot = {
     schema: 1,
@@ -431,7 +489,7 @@ function archiver() {
 
 /** Validate payload bytes and target paths without installing or executing a package. */
 export function validateInstallers(paths, root = projectRoot) {
-  const { manifest } = validateDistribution(root)
+  const { manifest } = validateDistribution(root, 'windows')
   const source = verifySource(root)
   ensure(
     paths.length === 2 &&
@@ -531,24 +589,124 @@ export function validateInstallers(paths, root = projectRoot) {
   return results
 }
 
+/** Runtime libraries the DEB must declare; the DEB never bundles them (see the Linux notices). */
+export const debRuntimeDepends = [
+  'libwebkit2gtk-4.1-0',
+  'libgtk-3-0',
+  'libasound2',
+  'libbz2-1.0',
+  'libdbus-1-3',
+  'xclip',
+  'wl-clipboard',
+]
+
+/**
+ * Validate the DEB's control metadata and installed legal payload by extracting it with
+ * dpkg-deb, without installing or running it. Tauri installs resources under /usr/lib/<product>.
+ */
+export function validateDebs(
+  paths,
+  root = projectRoot,
+  {
+    exec = (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe' }),
+  } = {},
+) {
+  const { manifest } = validateDistribution(root, 'linux')
+  const source = verifySource(root)
+  ensure(paths.length === 1 && paths[0].endsWith('.deb'), 'Expected exactly one Linux DEB')
+  const version = json(join(root, 'package.json')).version
+  const path = resolve(paths[0])
+  const field = (name) => exec('dpkg-deb', ['-f', path, name]).trim()
+  ensure(field('Architecture') === 'amd64', 'DEB architecture must be amd64')
+  ensure(field('Version') === version, `DEB version must be ${version}`)
+  const depends = field('Depends')
+    .split(',')
+    .map((value) => value.trim().split(/\s/)[0])
+  for (const name of debRuntimeDepends)
+    ensure(depends.includes(name), `DEB does not declare runtime dependency: ${name}`)
+  const temporary = mkdtempSync(join(tmpdir(), 'mosaico-license-deb-'))
+  try {
+    exec('dpkg-deb', ['-x', path, temporary])
+    ensure(existsSync(join(temporary, 'usr/bin/mosaico')), 'DEB is missing usr/bin/mosaico')
+    const installed = join(temporary, 'usr/lib/mosAIco')
+    const payload = (name) => inside(installed, name)
+    ensure(
+      sha256(text(payload('THIRD-PARTY-NOTICES.md'))) === manifest.noticeSHA256,
+      'Consolidated Linux notices differ in deb',
+    )
+    const shipped = walkFiles(payload('THIRD_PARTY_LICENSES'))
+      .map((file) => slash(relative(payload('THIRD_PARTY_LICENSES'), file)))
+      .filter((file) => !['distribution.json', 'sources/mosaico-source.zip'].includes(file))
+    ensure(
+      JSON.stringify(shipped) === JSON.stringify(manifest.files.map((file) => file.path)),
+      'deb ships unexpected or missing legal resource files',
+    )
+    for (const file of manifest.files) {
+      const target = payload(`THIRD_PARTY_LICENSES/${file.path}`)
+      ensure(
+        sha256(binaryFile.test(file.path) ? readFileSync(target) : Buffer.from(text(target))) ===
+          file.sha256,
+        `deb changed legal resource: ${file.path}`,
+      )
+    }
+    ensure(
+      JSON.stringify(json(payload('THIRD_PARTY_LICENSES/distribution.json'))) ===
+        JSON.stringify(manifest),
+      'deb legal manifest differs',
+    )
+    ensure(
+      sha256(readFileSync(payload('THIRD_PARTY_LICENSES/sources/mosaico-source.zip'))) ===
+        source.archiveSHA256,
+      'deb corresponding source differs',
+    )
+    return [
+      {
+        kind: 'deb',
+        artifact: path,
+        legalFiles: manifest.files.length + 2,
+        sourceSHA256: source.archiveSHA256,
+        installedNotices: '/usr/lib/mosAIco/THIRD-PARTY-NOTICES.md',
+        installedLicenses: '/usr/lib/mosAIco/THIRD_PARTY_LICENSES/',
+      },
+    ]
+  } finally {
+    ensure(
+      resolve(temporary).startsWith(resolve(tmpdir()) + '\\') ||
+        resolve(temporary).startsWith(resolve(tmpdir()) + '/'),
+      'Unsafe temporary cleanup',
+    )
+    rmSync(temporary, { recursive: true, force: true })
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const mode = process.argv[2] ?? 'check'
-    if (mode === 'prepare') console.log(JSON.stringify(prepareSource(), null, 2))
+    const args = process.argv.slice(2)
+    const profileAt = args.indexOf('--profile')
+    // An explicit --profile must name a profile; a missing value must not fall back to Windows.
+    const profile = licenseProfile(profileAt >= 0 ? (args[profileAt + 1] ?? '') : 'windows')
+    if (profileAt >= 0) args.splice(profileAt, 2)
+    const mode = args[0] ?? 'check'
+    if (mode === 'prepare')
+      console.log(JSON.stringify(prepareSource(projectRoot, profile.id), null, 2))
     else {
       ensure(mode === 'check', 'Use check or prepare')
-      validateDistribution()
-      if (process.argv.includes('--artifacts')) {
+      validateDistribution(projectRoot, profile.id)
+      if (args.includes('--artifacts')) {
         execFileSync(
           process.execPath,
-          [join(projectRoot, 'scripts/license-inventory.mjs'), '--check'],
+          [join(projectRoot, 'scripts/license-inventory.mjs'), '--check', '--profile', profile.id],
           { cwd: projectRoot, stdio: 'inherit' },
         )
         const paths = process.env.ARTIFACT_PATHS
           ? JSON.parse(process.env.ARTIFACT_PATHS)
-          : process.argv.slice(process.argv.indexOf('--artifacts') + 1)
-        console.log(JSON.stringify(validateInstallers(paths), null, 2))
-      } else console.log('Versioned Windows license resources are current (offline source check).')
+          : args.slice(args.indexOf('--artifacts') + 1)
+        const results = profile.id === 'linux' ? validateDebs(paths) : validateInstallers(paths)
+        console.log(JSON.stringify(results, null, 2))
+      } else
+        console.log(
+          `Versioned ${profile.label} license resources are current (offline source check).`,
+        )
     }
   } catch (error) {
     console.error(`License distribution validation failed: ${error.message}`)

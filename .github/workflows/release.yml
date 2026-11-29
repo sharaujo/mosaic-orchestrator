@@ -13,9 +13,40 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Flow: one draft is prepared once, both platform builds upload into that same draft
+# in parallel, and a single final job verifies every asset and the notes before it is
+# the only step that publishes. Any failure before it leaves the release as a draft.
 jobs:
-  build:
-    name: Build Windows x64, verify, and publish
+  prepare:
+    name: Validate tag and prepare or reuse draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.draft.outputs.published }}
+      release-id: ${{ steps.draft.outputs.release-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Validate tag and prepare or reuse draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release-assets.mjs prepare
+
+  windows:
+    name: Build Windows x64 and upload to draft
+    needs: prepare
+    if: needs.prepare.outputs.published != 'true'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -33,21 +64,13 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Validate tag and prepare or reuse draft
-        id: draft
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/release-assets.mjs prepare
-
       - name: Install Rust
-        if: steps.draft.outputs.published != 'true'
         uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
       - name: Rust cache
-        if: steps.draft.outputs.published != 'true'
         uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: './src-tauri -> target'
@@ -55,41 +78,170 @@ jobs:
           cache-targets: 'false'
 
       - name: Install frontend dependencies
-        if: steps.draft.outputs.published != 'true'
         run: npm ci
 
       - name: Verify legal resources and prepare corresponding source
-        if: steps.draft.outputs.published != 'true'
         run: node scripts/license-distribution.mjs prepare
 
       - name: Verify frontend
-        if: steps.draft.outputs.published != 'true'
         run: npm test
 
       - name: Build and upload Tauri bundles to draft
-        if: steps.draft.outputs.published != 'true'
         id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           # An explicit ID prevents the action from creating another release.
-          releaseId: ${{ steps.draft.outputs.release-id }}
+          releaseId: ${{ needs.prepare.outputs.release-id }}
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: false
           args: --target x86_64-pc-windows-msvc --bundles nsis,msi --config src-tauri/tauri.release.json
 
       - name: Verify notices and source inside both Windows installers
-        if: steps.draft.outputs.published != 'true'
         env:
           ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
         run: node scripts/license-distribution.mjs check --artifacts
 
-      - name: Verify installers, apply notes, then publish
-        if: steps.draft.outputs.published != 'true'
+      - name: Stage installers for final verification
+        shell: bash
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: node -e "const fs=require('fs');fs.mkdirSync('release-upload');for(const p of JSON.parse(process.env.ARTIFACT_PATHS))fs.copyFileSync(p,'release-upload/'+require('path').basename(p))"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows
+          path: release-upload/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Build Linux x64 DEB, smoke test, and upload to draft
+    needs: prepare
+    if: needs.prepare.outputs.published != 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: registry-only-v1
+          cache-targets: 'false'
+
+      - name: Install Linux build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libssl-dev webkit2gtk-driver xvfb xauth xclip wl-clipboard
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      # The artifact check re-derives the inventory through `cargo metadata --offline`.
+      - name: Fetch locked crates
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Verify Linux legal resources and prepare corresponding source
+        run: node scripts/license-distribution.mjs prepare --profile linux
+
+      # The AppImage is deliberately not built: it would bundle LGPL desktop libraries.
+      - name: Build the DEB
+        run: npm run tauri -- build --target x86_64-unknown-linux-gnu --bundles deb --config src-tauri/tauri.release.linux.json
+
+      - name: Stage exactly one DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t debs < <(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' -type f)
+          test "${#debs[@]}" -eq 1
+          mkdir release-upload
+          cp "${debs[0]}" release-upload/
+
+      - name: Verify DEB metadata, notices and source
+        shell: bash
+        run: node scripts/license-distribution.mjs check --profile linux --artifacts release-upload/*.deb
+
+      - name: Install Tauri WebDriver bridge
+        run: cargo install tauri-driver --version 2.1.0 --locked
+
+      - name: Smoke test the extracted DEB under Xvfb
+        shell: bash
+        env:
+          MOSAICO_E2E_CLIPBOARD: '1'
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          GDK_BACKEND: x11
+        run: |
+          set -euo pipefail
+          mkdir -p package-inspect
+          dpkg-deb -x release-upload/*.deb package-inspect
+          if ldd package-inspect/usr/bin/mosaico | grep 'not found'; then exit 1; fi
+          unset WAYLAND_DISPLAY
+          export MOSAICO_E2E_APPLICATION_PATH="$PWD/package-inspect/usr/bin/mosaico"
+          timeout --signal=TERM --kill-after=5s 180s xvfb-run -a -s '-screen 0 1280x800x24' npm run test:e2e -- --spec e2e/specs/linux-package.spec.ts
+
+      - name: Upload the verified DEB to the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ steps.draft.outputs.release-id }}
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
+          RELEASE_ASSET_DIR: release-upload
+        run: node scripts/release-assets.mjs upload
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux
+          path: release-upload/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Verify all assets and notes, then publish once
+    needs: [prepare, windows, linux]
+    if: needs.prepare.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: release-assets
+
+      - name: Verify every draft asset against this build, apply notes, then publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
+          RELEASE_ASSET_DIR: release-assets
         run: node scripts/release-assets.mjs publish

@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "linux": {
+      "deb": {
+        "depends": ["libasound2", "libbz2-1.0", "libdbus-1-3", "xclip", "wl-clipboard"]
+      }
+    },
+    "resources": {
+      "../THIRD-PARTY-NOTICES-LINUX.md": "THIRD-PARTY-NOTICES.md",
+      "../THIRD_PARTY_LICENSES_LINUX/": "THIRD_PARTY_LICENSES/",
+      "target/license-source/mosaico-source.zip": "THIRD_PARTY_LICENSES/sources/mosaico-source.zip"
+    }
+  }
+}

@@ -48,9 +48,9 @@ Remote control uses unencrypted HTTP/WebSocket transport and should only be enab
 
 ## Install
 
-The first official distribution is for Windows x64. Open [Releases](https://github.com/sharaujo/mosaic-orchestrator/releases), choose a version, then download the NSIS `.exe` or MSI `.msi` installer under **Assets**. **Source code (zip)** and **Source code (tar.gz)** contain only the repository, not the ready-to-run app.
+Open [Releases](https://github.com/sharaujo/mosaic-orchestrator/releases), choose a version, then download the installer for your system under **Assets**: the NSIS `.exe` or MSI `.msi` for Windows x64, or the `.deb` for Linux x64. **Source code (zip)** and **Source code (tar.gz)** contain only the repository, not the ready-to-run app.
 
-Linux remains in the source code and CI, but Linux binaries are temporarily unavailable while the GTK/WebKitGTK dependency chain is reviewed. There is no announced date for Linux binaries.
+From v1.7.7, each release also includes a Linux x64 `.deb` for Debian and Ubuntu (built and smoke-tested on Ubuntu 22.04). Install it with `sudo apt install ./mosAIco_<version>_amd64.deb`; apt pulls in WebKitGTK 4.1, GTK 3, ALSA, `xclip` and `wl-clipboard` from your distribution. The Debian package name is `mos-a-ico` and the command is `mosaico`. No AppImage is published yet.
 
 > [!WARNING]
 > **Windows security notice:** The Windows installers produced by this project's current release workflow are not code-signed. Windows may display a Microsoft Defender SmartScreen warning or quarantine a download. A warning alone does not establish whether a file is safe or unsafe. Download installers from the official [Releases](https://github.com/sharaujo/mosaic-orchestrator/releases) page and review the warning and file details in Windows Security before deciding how to proceed. Do not bypass a warning for an installer obtained from another source.

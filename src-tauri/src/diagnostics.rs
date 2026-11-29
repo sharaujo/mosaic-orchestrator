@@ -495,6 +495,29 @@ mod unix_clipboard {
             .unwrap_or_default()
     }
 
+    fn text_type(types: &[String]) -> Option<&str> {
+        [
+            "text/plain;charset=utf-8",
+            "text/plain",
+            "UTF8_STRING",
+            "TEXT",
+            "STRING",
+        ]
+        .into_iter()
+        .find_map(|preferred| {
+            types
+                .iter()
+                .find(|available| available.eq_ignore_ascii_case(preferred))
+                .map(String::as_str)
+        })
+        .or_else(|| {
+            types
+                .iter()
+                .find(|available| available.starts_with("text/plain"))
+                .map(String::as_str)
+        })
+    }
+
     fn read_type(mime: &str) -> Result<Vec<u8>, String> {
         let tool = paste_tool()?;
         let output = if tool == "wl-paste" {
@@ -567,8 +590,8 @@ mod unix_clipboard {
             }
         }
 
-        if types.iter().any(|t| t.starts_with("text/plain")) {
-            let text = String::from_utf8_lossy(&read_type("text/plain")?).into_owned();
+        if let Some(mime) = text_type(&types) {
+            let text = String::from_utf8_lossy(&read_type(mime)?).into_owned();
             if !text.is_empty() {
                 return Ok(ClipboardPayload::Text { text });
             }
@@ -578,10 +601,11 @@ mod unix_clipboard {
     }
 
     pub fn read_text() -> Result<String, String> {
-        if !list_types().iter().any(|t| t.starts_with("text/plain")) {
+        let types = list_types();
+        let Some(mime) = text_type(&types) else {
             return Ok(String::new());
-        }
-        read_type("text/plain").map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        };
+        read_type(mime).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     pub fn write_text(text: &str) -> Result<(), String> {
@@ -615,6 +639,21 @@ mod unix_clipboard {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn text_type_accepts_xclip_utf8_string() {
+            let types = vec!["TARGETS".to_string(), "UTF8_STRING".to_string()];
+            assert_eq!(text_type(&types), Some("UTF8_STRING"));
+        }
+
+        #[test]
+        fn text_type_prefers_explicit_plain_text() {
+            let types = vec![
+                "UTF8_STRING".to_string(),
+                "text/plain;charset=UTF-8".to_string(),
+            ];
+            assert_eq!(text_type(&types), Some("text/plain;charset=UTF-8"));
+        }
 
         #[test]
         fn parse_uri_list_decodes_percent_encoded_paths() {

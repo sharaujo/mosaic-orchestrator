@@ -34,6 +34,9 @@ jobs:
       - name: Verify versioned Windows license resources (offline)
         run: node scripts/license-inventory.mjs --check --source-only
 
+      - name: Verify versioned Linux license resources (offline)
+        run: node scripts/license-inventory.mjs --check --source-only --profile linux
+
       - name: Lint
         run: npm run lint
 

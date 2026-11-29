@@ -1,7 +1,7 @@
-/** Workflow-only draft lifecycle. gh is preinstalled on GitHub's Windows runner. */
+/** Workflow-only draft lifecycle. gh is preinstalled on GitHub-hosted runners. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,28 +11,50 @@ function ensure(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+/** Windows x64 NSIS/MSI; from 1.7.7 also the Linux amd64 DEB (AppImage is not shipped yet). */
+export function expectedKinds(version) {
+  const [major, minor, patch] = version.split('.').map(Number)
+  const linux = major > 1 || (major === 1 && (minor > 7 || (minor === 7 && patch >= 7)))
+  return linux ? ['.exe', '.msi', '.deb'] : ['.exe', '.msi']
+}
+
 export function validateAssets(assets, expected, version) {
+  const kinds = expectedKinds(version)
   ensure(
-    expected.length === 2 &&
-      expected.some((a) => a.name.endsWith('.exe')) &&
-      expected.some((a) => a.name.endsWith('.msi')),
-    'Expected exactly one NSIS installer and one MSI installer.',
+    expected.length === kinds.length &&
+      kinds.every((kind) => expected.filter((a) => a.name.endsWith(kind)).length === 1),
+    `Expected exactly one asset of each type: ${kinds.join(', ')}.`,
   )
-  ensure(new Set(expected.map((a) => a.name)).size === 2, 'Duplicate installer names.')
+  ensure(new Set(expected.map((a) => a.name)).size === kinds.length, 'Duplicate asset names.')
   ensure(assets.length === expected.length, 'Unexpected or missing release assets.')
   for (const file of expected) {
+    const suffix = file.name.endsWith('.exe')
+      ? '_x64-setup.exe'
+      : file.name.endsWith('.msi')
+        ? '_x64_en-US.msi'
+        : '_amd64.deb'
     ensure(
-      file.name.includes(`_${version}_x64`) && /\.(exe|msi)$/.test(file.name),
-      `Wrong installer version or architecture: ${file.name}`,
+      file.name === `mosAIco_${version}${suffix}`,
+      `Wrong asset name, version, or architecture: ${file.name}`,
     )
     const asset = assets.find((a) => a.name === file.name)
     ensure(
       asset?.state === 'uploaded' && asset.size > 0 && asset.size === file.size,
-      `Incomplete or mismatched installer: ${file.name}`,
+      `Incomplete or mismatched asset: ${file.name}`,
     )
-    if (asset.digest)
-      ensure(asset.digest === `sha256:${file.sha256}`, `Installer digest mismatch: ${file.name}`)
+    ensure(asset.digest === `sha256:${file.sha256}`, `Asset digest mismatch: ${file.name}`)
   }
+}
+
+export function assetPaths(directory) {
+  const walk = (root) =>
+    readdirSync(root).flatMap((name) => {
+      const path = join(root, name)
+      const stat = lstatSync(path)
+      ensure(!stat.isSymbolicLink(), `Symlink in release asset directory: ${path}`)
+      return stat.isDirectory() ? walk(path) : [path]
+    })
+  return walk(directory)
 }
 
 export function releaseState(releases, tag) {
@@ -118,9 +140,41 @@ export function workflowRelease(
     output('release-id', release.id)
     return
   }
-  ensure(mode === 'publish', 'Use prepare or publish.')
+  ensure(['upload', 'publish'].includes(mode), 'Use prepare, upload or publish.')
   const id = env.RELEASE_ID
   ensure(/^\d+$/.test(id ?? ''), 'Missing release ID.')
+  if (mode === 'upload') {
+    // Upload by explicit release ID (never by tag lookup), replacing same-name assets so a
+    // rerun of one platform job converges on its current build. Publication stays separate.
+    const release = api(`releases/${id}`)
+    ensure(
+      release.tag_name === tag && release.draft && !release.prerelease,
+      'Uploads require the expected stable draft.',
+    )
+    const files = assetPaths(resolve(cwd, env.RELEASE_ASSET_DIR ?? ''))
+    ensure(files.length, 'No release assets to upload.')
+    const existing = JSON.parse(
+      gh('api', '--paginate', '--slurp', `repos/${repo}/releases/${id}/assets?per_page=100`),
+    ).flat()
+    for (const file of files) {
+      const name = basename(file)
+      ensure(/^[A-Za-z0-9._-]+$/.test(name), `Unsafe asset name: ${name}`)
+      for (const asset of existing.filter((item) => item.name === name))
+        gh('api', '--method', 'DELETE', `repos/${repo}/releases/assets/${asset.id}`)
+      gh(
+        'api',
+        '--method',
+        'POST',
+        '-H',
+        'Content-Type: application/octet-stream',
+        `https://uploads.github.com/repos/${repo}/releases/${id}/assets?name=${name}`,
+        '--input',
+        file,
+      )
+      log(`Uploaded ${name} to draft ${tag}.`)
+    }
+    return
+  }
   const initial = api(`releases/${id}`)
   ensure(initial.tag_name === tag, 'Release ID belongs to a different tag.')
   if (!initial.draft) {
@@ -136,7 +190,10 @@ export function workflowRelease(
     return release
   }
   getDraft()
-  const expected = JSON.parse(env.ARTIFACT_PATHS).map((file) => {
+  const paths = env.RELEASE_ASSET_DIR
+    ? assetPaths(resolve(cwd, env.RELEASE_ASSET_DIR))
+    : JSON.parse(env.ARTIFACT_PATHS)
+  const expected = paths.map((file) => {
     const data = readFileSync(file)
     return {
       name: basename(file),
@@ -155,7 +212,7 @@ export function workflowRelease(
       const digest = createHash('sha256')
         .update(readFileSync(join(download, file.name)))
         .digest('hex')
-      ensure(digest === file.sha256, `Downloaded installer differs from this build: ${file.name}`)
+      ensure(digest === file.sha256, `Downloaded asset differs from this build: ${file.name}`)
     }
   } finally {
     rmSync(download, { recursive: true, force: true })
@@ -166,7 +223,7 @@ export function workflowRelease(
   assertTag()
   // This is the only publication operation; all preceding failures leave a draft.
   gh('release', 'edit', tag, '--repo', repo, '--draft=false', '--verify-tag')
-  log(`Published ${tag} after installer and release-note verification.`)
+  log(`Published ${tag} after asset and release-note verification.`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

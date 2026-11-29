@@ -8,9 +8,11 @@ import { inflateRawSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  debRuntimeDepends,
   licenseInputDigest,
   prepareSource,
   sha256,
+  validateDebs,
   validateDistribution,
   walkFiles,
   zipFiles,
@@ -324,5 +326,244 @@ describe('Windows legal distribution gates', () => {
     )
     expect(existsSync(join(root, '.git'))).toBe(false)
     expect(prepareSource(root).sha256).toBe(first.sha256)
+  })
+})
+
+const linuxTarget = 'x86_64-unknown-linux-gnu'
+const linuxIds = [
+  'mosaico',
+  'sherpa',
+  'onnxruntime',
+  'utf8proc',
+  'fbank',
+  'eigen',
+  'fonts',
+  'linux-system',
+]
+const linuxLegal = 'THIRD_PARTY_LICENSES_LINUX'
+
+function linuxComponents(extra: object[] = []) {
+  return {
+    target: linuxTarget,
+    nativeGeneration: 'sherpa-onnx-2.0.1-linux-x64-static-lib',
+    onnxruntime: '1.28.2',
+    components: [
+      ...linuxIds.map((id) => ({
+        id,
+        name: id,
+        status: id === 'eigen' ? 'NEEDS SOURCE NOTICE' : 'CLEAR WITH NOTICE',
+        redistributed: id !== 'linux-system',
+        legalFiles: id === 'linux-system' ? [] : ['LICENSE.txt'],
+        sourceFiles: id === 'eigen' ? ['covered-source.zip'] : [],
+      })),
+      ...extra,
+    ],
+  }
+}
+
+function refreshLinux(root: string) {
+  const directory = join(root, linuxLegal)
+  const inputs = ['package-lock.json', 'src-tauri/Cargo.lock', 'src-tauri/Cargo.toml']
+  write(
+    root,
+    `${linuxLegal}/inventory.json`,
+    JSON.stringify({
+      schema: 3,
+      target: linuxTarget,
+      inputs: Object.fromEntries(inputs.map((path) => [path, licenseInputDigest(root, path)])),
+      npm: [],
+      rust: [],
+    }),
+  )
+  const files = walkFiles(directory)
+    .filter((path: string) => !path.endsWith('distribution.json'))
+    .map((path: string) => ({
+      path: path.slice(directory.length + 1).replaceAll('\\', '/'),
+      sha256: path.endsWith('.zip')
+        ? sha256(readFileSync(path))
+        : sha256(readFileSync(path, 'utf8').replaceAll('\r\n', '\n')),
+    }))
+  write(
+    root,
+    `${linuxLegal}/distribution.json`,
+    JSON.stringify({
+      schema: 1,
+      target: linuxTarget,
+      noticeSHA256: normalizedHash(root, 'THIRD-PARTY-NOTICES-LINUX.md'),
+      packages: [],
+      files,
+    }),
+  )
+}
+
+function linuxFixture() {
+  const root = fixture()
+  write(
+    root,
+    'src-tauri/tauri.release.linux.json',
+    JSON.stringify({
+      bundle: {
+        resources: {
+          '../THIRD-PARTY-NOTICES-LINUX.md': 'THIRD-PARTY-NOTICES.md',
+          [`../${linuxLegal}/`]: 'THIRD_PARTY_LICENSES/',
+          'target/license-source/mosaico-source.zip':
+            'THIRD_PARTY_LICENSES/sources/mosaico-source.zip',
+        },
+      },
+    }),
+  )
+  write(root, 'THIRD-PARTY-NOTICES-LINUX.md', 'Fixture Linux notices\n')
+  write(root, `${linuxLegal}/LICENSE.txt`, 'Fixture original legal text\n')
+  write(root, `${linuxLegal}/provenance.json`, '[]\n')
+  write(
+    root,
+    `${linuxLegal}/covered-source.zip`,
+    zipFiles([{ path: 'source.txt', data: Buffer.from('Covered source\n') }]),
+  )
+  write(root, `${linuxLegal}/components.json`, JSON.stringify(linuxComponents()))
+  refreshLinux(root)
+  return root
+}
+
+/** Fake dpkg-deb: control fields from `control`, payload copied from the fixture's legal tree. */
+function fakeDpkg(root: string, control: Record<string, string>, mutate?: (dir: string) => void) {
+  return (command: string, args: string[]) => {
+    expect(command).toBe('dpkg-deb')
+    if (args[0] === '-f') return `${control[args[2]] ?? ''}\n`
+    const target = args[2]
+    const installed = join(target, 'usr/lib/mosAIco')
+    write(target, 'usr/bin/mosaico', 'ELF')
+    write(
+      installed,
+      'THIRD-PARTY-NOTICES.md',
+      readFileSync(join(root, 'THIRD-PARTY-NOTICES-LINUX.md')),
+    )
+    const legal = join(root, linuxLegal)
+    for (const file of walkFiles(legal))
+      write(installed, `THIRD_PARTY_LICENSES/${file.slice(legal.length + 1)}`, readFileSync(file))
+    write(
+      installed,
+      'THIRD_PARTY_LICENSES/sources/mosaico-source.zip',
+      readFileSync(join(root, 'src-tauri/target/license-source/mosaico-source.zip')),
+    )
+    mutate?.(installed)
+    return ''
+  }
+}
+
+describe('Linux legal distribution gates', () => {
+  const control = {
+    Architecture: 'amd64',
+    Version: '1.7.5',
+    Depends:
+      'libasound2, libbz2-1.0, libdbus-1-3, xclip, wl-clipboard, libwebkit2gtk-4.1-0, libgtk-3-0',
+  }
+
+  it('validates the separate Linux profile without touching the Windows one', () => {
+    const root = linuxFixture()
+    expect(validateDistribution(root, 'linux').manifest.target).toBe(linuxTarget)
+    expect(() => validateDistribution(root)).not.toThrow()
+  })
+
+  it('rejects Windows-only components and legal files in the Linux tree', () => {
+    const root = linuxFixture()
+    write(
+      root,
+      `${linuxLegal}/components.json`,
+      JSON.stringify(
+        linuxComponents([
+          {
+            id: 'webview2',
+            name: 'WebView2',
+            status: 'CLEAR WITH NOTICE',
+            redistributed: true,
+            legalFiles: ['LICENSE.txt'],
+          },
+        ]),
+      ),
+    )
+    refreshLinux(root)
+    expect(() => validateDistribution(root, 'linux')).toThrow('another platform profile')
+    write(root, `${linuxLegal}/components.json`, JSON.stringify(linuxComponents()))
+    write(root, `${linuxLegal}/installers/NSIS-3.11-COPYING`, 'NSIS terms\n')
+    refreshLinux(root)
+    expect(() => validateDistribution(root, 'linux')).toThrow('another platform profile')
+  })
+
+  it('rejects the Windows installer agreement or a second legal tree in the Linux config', () => {
+    const root = linuxFixture(),
+      path = 'src-tauri/tauri.release.linux.json'
+    const config = readJson(root, path)
+    write(
+      root,
+      path,
+      JSON.stringify({
+        bundle: { ...config.bundle, licenseFile: '../THIRD_PARTY_LICENSES/WINDOWS-TERMS.rtf' },
+      }),
+    )
+    expect(() => validateDistribution(root, 'linux')).toThrow('leaked')
+    config.bundle.resources['../THIRD_PARTY_LICENSES/'] = 'WINDOWS/'
+    write(root, path, JSON.stringify(config))
+    expect(() => validateDistribution(root, 'linux')).toThrow('unexpected bundle resources')
+  })
+
+  it('requires the Linux Sherpa generation and Linux target', () => {
+    const root = linuxFixture()
+    write(
+      root,
+      `${linuxLegal}/components.json`,
+      JSON.stringify({
+        ...linuxComponents(),
+        nativeGeneration: 'sherpa-onnx-2.0.1-win-x64-static-MT-Release-lib',
+      }),
+    )
+    refreshLinux(root)
+    expect(() => validateDistribution(root, 'linux')).toThrow('native license generation')
+  })
+
+  it('inspects the DEB control fields and payload without installing it', () => {
+    const root = linuxFixture()
+    execFileSync('git', ['init', '-q'], { cwd: root })
+    execFileSync('git', ['add', '.'], { cwd: root })
+    prepareSource(root, 'linux')
+    const deb = ['mosAIco_1.7.5_amd64.deb']
+    const [result] = validateDebs(deb, root, { exec: fakeDpkg(root, control) })
+    expect(result.installedLicenses).toBe('/usr/lib/mosAIco/THIRD_PARTY_LICENSES/')
+    expect(debRuntimeDepends).toContain('libwebkit2gtk-4.1-0')
+    expect(() =>
+      validateDebs(deb, root, { exec: fakeDpkg(root, { ...control, Architecture: 'arm64' }) }),
+    ).toThrow('amd64')
+    expect(() =>
+      validateDebs(deb, root, { exec: fakeDpkg(root, { ...control, Version: '1.7.4' }) }),
+    ).toThrow('version')
+    expect(() =>
+      validateDebs(deb, root, {
+        exec: fakeDpkg(root, { ...control, Depends: 'libwebkit2gtk-4.1-0, libgtk-3-0' }),
+      }),
+    ).toThrow('libasound2')
+    expect(() =>
+      validateDebs(deb, root, {
+        exec: fakeDpkg(root, control, (dir) =>
+          write(dir, 'THIRD_PARTY_LICENSES/LICENSE.txt', 'Changed\n'),
+        ),
+      }),
+    ).toThrow('changed legal resource')
+    expect(() =>
+      validateDebs(deb, root, {
+        exec: fakeDpkg(root, control, (dir) =>
+          write(dir, 'THIRD_PARTY_LICENSES/WINDOWS-TERMS.rtf', 'Windows terms\n'),
+        ),
+      }),
+    ).toThrow('unexpected or missing')
+    expect(() =>
+      validateDebs(deb, root, {
+        exec: fakeDpkg(root, control, (dir) =>
+          write(dir, 'THIRD_PARTY_LICENSES/sources/mosaico-source.zip', 'stale'),
+        ),
+      }),
+    ).toThrow('corresponding source')
+    expect(() =>
+      validateDebs([...deb, 'second.deb'], root, { exec: fakeDpkg(root, control) }),
+    ).toThrow('exactly one')
   })
 })

@@ -1,4 +1,5 @@
-// Windows dependency evidence plus reproducible legal-resource materialization.
+// Per-platform dependency evidence plus reproducible legal-resource materialization.
+// Default profile: Windows. Use --profile linux for the Linux DEB legal tree.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -7,12 +8,17 @@ import { fileURLToPath } from 'node:url'
 import {
   collectDistribution,
   licenseInputDigest,
+  licenseProfile,
   validateDistribution,
 } from './license-distribution.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const output = join(root, 'THIRD_PARTY_LICENSES/inventory.json')
-const target = 'x86_64-pc-windows-msvc'
+const profileAt = process.argv.indexOf('--profile')
+const profile = licenseProfile(profileAt >= 0 ? (process.argv[profileAt + 1] ?? '') : 'windows')
+const legal = profile.directory
+const output = join(root, legal, 'inventory.json')
+const target = profile.target
+const label = profile.label
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const read = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n')
 const hash = (body) => createHash('sha256').update(body).digest('hex')
@@ -21,8 +27,8 @@ const legalName = /^(?:licen[sc]e|notice|copying|copyright|unlicense)(?:$|[-_.])
 const sourceOrMap = /\.(?:[cm]?[jt]sx?|map)$/i
 
 if (process.argv.includes('--source-only')) {
-  validateDistribution(root)
-  console.log('Versioned Windows inventory and legal resources are current (offline).')
+  validateDistribution(root, profile.id)
+  console.log(`Versioned ${label} inventory and legal resources are current (offline).`)
   process.exit(0)
 }
 
@@ -151,7 +157,7 @@ const rust = cargo.packages
     version: item.version,
     category: runtime.has(item.id) ? 'B' : 'A',
     scope: runtime.has(item.id)
-      ? 'Windows normal dependency graph; final linker retention unverified'
+      ? `${label} normal dependency graph; final linker retention unverified`
       : 'host build/proc macro/tooling; generated output requires separate review',
     license: item.license,
     licenseFile: item.license_file
@@ -172,36 +178,37 @@ const rust = cargo.packages
 
 const data = {
   schema: 3,
-  purpose:
-    'Windows dependency evidence; distribution coverage and native decisions are recorded separately',
+  purpose: `${label} dependency evidence; distribution coverage and native decisions are recorded separately`,
   target,
   categories: {
     A: 'Build/test/dev/type-only; no claim that generated output has no obligations',
     B: 'Runtime dependency candidate; conservative graph, not final bundle measurement',
-    C: 'Vendored source; see THIRD-PARTY-NOTICES.md',
-    D: 'Native/prebuilt; see THIRD-PARTY-NOTICES.md; not covered by crate metadata alone',
-    E: 'Font/asset; see THIRD-PARTY-NOTICES.md',
+    C: `Vendored source; see ${profile.notices}`,
+    D: `Native/prebuilt; see ${profile.notices}; not covered by crate metadata alone`,
+    E: `Font/asset; see ${profile.notices}`,
   },
   inputs: Object.fromEntries(
     [
       'package-lock.json',
       'src-tauri/Cargo.lock',
       'src-tauri/Cargo.toml',
-      'THIRD_PARTY_LICENSES/components.json',
-      'THIRD_PARTY_LICENSES/overrides.json',
+      `${legal}/components.json`,
+      `${legal}/overrides.json`,
     ].map((path) => [path, licenseInputDigest(root, path)]),
   ),
   npm,
   rust,
-  native: json(join(root, 'THIRD_PARTY_LICENSES/components.json')),
+  native: json(join(root, legal, 'components.json')),
 }
 const rendered = `${JSON.stringify(data, null, 2)}\n`
 if (process.argv.includes('--check')) {
   if (!existsSync(output) || JSON.stringify(json(output)) !== JSON.stringify(data)) {
-    throw Error('License inventory missing or stale; run node scripts/license-inventory.mjs')
+    throw Error(
+      `${label} license inventory missing or stale; run node scripts/license-inventory.mjs --profile ${profile.id}`,
+    )
   }
-  console.log('Windows inventory is current; checking preserved legal resources.')
-  validateDistribution(root)
+  console.log(`${label} inventory is current; checking preserved legal resources.`)
+  validateDistribution(root, profile.id)
 } else {
   mkdirSync(dirname(output), { recursive: true })
   writeFileSync(output, rendered)
@@ -226,7 +233,7 @@ if (process.argv.includes('--check')) {
     native: data.native.upstreamSources,
   }
   writeFileSync(
-    join(root, 'THIRD_PARTY_LICENSES/dependency-sources.json'),
+    join(root, legal, 'dependency-sources.json'),
     `${JSON.stringify(sources, null, 2)}\n`,
   )
   collectDistribution(
@@ -235,6 +242,7 @@ if (process.argv.includes('--check')) {
     new Map(
       cargo.packages.map((item) => [`${item.name}@${item.version}`, dirname(item.manifest_path)]),
     ),
+    profile,
   )
   console.log(`Wrote ${npm.length} npm and ${rust.length} Cargo evidence records.`)
 }
