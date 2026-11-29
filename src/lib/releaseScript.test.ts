@@ -504,6 +504,9 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
         : { id: 123, tag_name: 'v1.7.5', draft, prerelease: false, body: '' }
     let corruptDownload = false
     let failure = ''
+    // Number of release listings that still miss a newly created draft (API read lag).
+    let listLag = 0
+    const sleeps: number[] = []
     const exec = (command: string, args: string[]) => {
       calls.push([command, ...args])
       if (command === 'git') {
@@ -517,8 +520,13 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
         if (failure === 'api' && path.includes('/assets?'))
           throw new Error('GitHub API unavailable')
         if (path.includes('git/ref/tags/')) return JSON.stringify({ object: { sha: head } })
-        if (path.endsWith('releases?per_page=100'))
+        if (path.endsWith('releases?per_page=100')) {
+          if (release && listLag > 0) {
+            listLag--
+            return JSON.stringify([[]])
+          }
           return JSON.stringify([release ? [release] : []])
+        }
         if (path.includes('/assets?'))
           return JSON.stringify([
             paths.map((path) => ({
@@ -548,6 +556,9 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
       cwd,
       exec,
       log: () => {},
+      sleep: (ms: number) => {
+        sleeps.push(ms)
+      },
       env: {
         GITHUB_REF_NAME: 'v1.7.5',
         GITHUB_REPOSITORY: 'sharaujo/mosaic-orchestrator',
@@ -571,8 +582,29 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
         failure = ''
       },
       state: () => release,
+      sleeps,
+      lag: (count: number) => {
+        listLag = count
+      },
     }
   }
+
+  it('waits for a newly created draft that the release list does not show yet', () => {
+    const { cwd, calls, options, sleeps, lag } = workflowFixture(null)
+    lag(2)
+    workflowRelease('prepare', options)
+    expect(calls.filter((call) => call.includes('create'))).toHaveLength(1)
+    expect(sleeps).toEqual([2000, 4000])
+    expect(readFileSync(join(cwd, 'outputs'), 'utf8')).toBe('published=false\nrelease-id=123\n')
+  })
+
+  it('fails without creating a second release when the new draft never appears', () => {
+    const { calls, options, sleeps, lag } = workflowFixture(null)
+    lag(Infinity)
+    expect(() => workflowRelease('prepare', options)).toThrow('Expected a draft release.')
+    expect(calls.filter((call) => call.includes('create'))).toHaveLength(1)
+    expect(sleeps).toHaveLength(5)
+  })
 
   it('reuses the same draft ID without creating another release', () => {
     const { cwd, calls, options } = workflowFixture()
