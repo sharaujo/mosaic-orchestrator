@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -401,6 +402,25 @@ describe('draft asset validation and rerun identity', () => {
     ).toThrow()
   })
 
+  it('requires exactly four versioned Windows and Linux x64 assets from 1.7.7', () => {
+    const four = [
+      { name: 'mosAIco_1.7.7_x64-setup.exe', size: 100, sha256: 'a'.repeat(64) },
+      { name: 'mosAIco_1.7.7_x64_en-US.msi', size: 200, sha256: 'b'.repeat(64) },
+      { name: 'mosAIco_1.7.7_amd64.AppImage', size: 300, sha256: 'c'.repeat(64) },
+      { name: 'mosAIco_1.7.7_amd64.deb', size: 400, sha256: 'd'.repeat(64) },
+    ]
+    const uploaded = four.map((file) => ({ ...file, state: 'uploaded', digest: `sha256:${file.sha256}` }))
+    expect(() => validateAssets(uploaded, four, '1.7.7')).not.toThrow()
+    for (const index of [2, 3])
+      expect(() => validateAssets(uploaded.filter((_, i) => i !== index), four, '1.7.7')).toThrow()
+    expect(() => validateAssets([...uploaded, { ...uploaded[2], name: 'extra.AppImage' }], four, '1.7.7')).toThrow()
+    expect(() => validateAssets(uploaded, four.slice(0, 3), '1.7.7')).toThrow()
+    expect(() => validateAssets([{ ...uploaded[0], size: 1 }, ...uploaded.slice(1)], four, '1.7.7')).toThrow()
+    expect(() => validateAssets([{ ...uploaded[0], digest: 'sha256:wrong' }, ...uploaded.slice(1)], four, '1.7.7')).toThrow()
+    expect(() => validateAssets(uploaded, [{ ...four[2], name: 'mosAIco_1.7.8_amd64.AppImage' }, four[0], four[1], four[3]], '1.7.7')).toThrow()
+    expect(() => validateAssets(uploaded, [{ ...four[2], name: 'mosAIco_1.7.7_aarch64.AppImage' }, four[0], four[1], four[3]], '1.7.7')).toThrow()
+  })
+
   it('finds the same draft or published release by exact tag and refuses duplicates', () => {
     const draft = { id: 123, tag_name: 'v1.7.6', draft: true }
     expect(releaseState([draft], 'v1.7.6')).toBe(draft)
@@ -445,7 +465,12 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
           return JSON.stringify([release ? [release] : []])
         if (path.includes('/assets?'))
           return JSON.stringify([
-            paths.map((path) => ({ name: path.split(/[\\/]/).at(-1), state: 'uploaded', size: 9 })),
+            paths.map((path) => ({
+              name: path.split(/[\\/]/).at(-1),
+              state: 'uploaded',
+              size: 9,
+              digest: `sha256:${createHash('sha256').update('installer').digest('hex')}`,
+            })),
           ])
         return JSON.stringify(release)
       }

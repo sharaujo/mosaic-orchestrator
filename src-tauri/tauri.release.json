@@ -2,6 +2,15 @@
   "bundle": {
     "createUpdaterArtifacts": false,
     "licenseFile": "../THIRD_PARTY_LICENSES/WINDOWS-TERMS.rtf",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libasound2",
+          "xclip",
+          "wl-clipboard"
+        ]
+      }
+    },
     "resources": {
       "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "../THIRD_PARTY_LICENSES/": "THIRD_PARTY_LICENSES/",

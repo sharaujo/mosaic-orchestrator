@@ -13,6 +13,9 @@ development history; v1.7.6 is the first public installer release.
 
 ## [Unreleased]
 
+- Linux clipboard reads now accept the X11 `UTF8_STRING` format produced by `xclip`.
+- Linux DEB packaging now declares ALSA and the X11/Wayland clipboard tools required at runtime.
+
 ## [1.7.6] - 2026-11-20
 
 - Backup imports on Windows now validate ZIP entry paths before replacing local workspace data.

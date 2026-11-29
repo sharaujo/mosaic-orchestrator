@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 function realBinaryPath(): string {
+  if (process.env.MOSAICO_E2E_APPLICATION_PATH) return process.env.MOSAICO_E2E_APPLICATION_PATH
   const name = process.platform === 'win32' ? 'mosaico.exe' : 'mosaico'
   // target-e2e, not target/: an isolated build that never shares the binary or the
   // build lock with the owner's interactive `tauri dev` session (see
@@ -57,6 +58,9 @@ export function prepareIsolatedLaunch(dataDir = mkdtempSync(join(tmpdir(), 'mosa
     ...(process.platform === 'win32'
       ? { APPDATA: dataDir, LOCALAPPDATA: dataDir }
       : { HOME: dataDir, XDG_DATA_HOME: join(dataDir, '.local', 'share') }),
+    ...(process.env.WEBKIT_DISABLE_DMABUF_RENDERER
+      ? { WEBKIT_DISABLE_DMABUF_RENDERER: process.env.WEBKIT_DISABLE_DMABUF_RENDERER }
+      : {}),
   }
 
   return {
