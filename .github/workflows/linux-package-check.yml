@@ -1,0 +1,123 @@
+name: Linux package check
+
+# Builds the same Linux DEB as the release job, without uploading or publishing it, so a
+# change to the Linux release path is proven on Ubuntu 22.04 before a tag ever exists.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux-package-check.yml'
+      - '.github/workflows/release.yml'
+      - 'src-tauri/tauri.release.linux.json'
+      - 'THIRD-PARTY-NOTICES-LINUX.md'
+      - 'THIRD_PARTY_LICENSES_LINUX/**'
+      - 'scripts/license-*.mjs'
+      - 'e2e/specs/linux-package.spec.ts'
+      - 'e2e/support/**'
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/src/speech*.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-package-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Build, inspect and smoke test the Linux DEB
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: registry-only-v1
+          cache-targets: 'false'
+
+      - name: Install Linux build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libssl-dev webkit2gtk-driver xvfb xauth xclip wl-clipboard
+
+      - name: Install Tauri WebDriver bridge
+        run: cargo install tauri-driver --version 2.1.0 --locked
+
+      - run: npm ci
+
+      # The inventory reads crate legal files through `cargo metadata --offline`.
+      - name: Fetch locked crates
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Verify the full Linux dependency inventory
+        run: node scripts/license-inventory.mjs --check --profile linux
+
+      - name: Prepare corresponding source
+        run: node scripts/license-distribution.mjs prepare --profile linux
+
+      - name: Build the release DEB
+        run: npm run tauri -- build --target x86_64-unknown-linux-gnu --bundles deb --config src-tauri/tauri.release.linux.json
+
+      - name: Verify DEB metadata, notices and source, then smoke test it
+        shell: bash
+        env:
+          MOSAICO_E2E_CLIPBOARD: '1'
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          GDK_BACKEND: x11
+        run: |
+          set -euo pipefail
+          mapfile -t debs < <(find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb -maxdepth 1 -name '*.deb' -type f)
+          test "${#debs[@]}" -eq 1
+          node scripts/license-distribution.mjs check --profile linux --artifacts "${debs[0]}"
+          dpkg-deb --info "${debs[0]}"
+          mkdir -p package-inspect
+          dpkg-deb -x "${debs[0]}" package-inspect
+          unset WAYLAND_DISPLAY
+          export MOSAICO_E2E_APPLICATION_PATH="$PWD/package-inspect/usr/bin/mosaico"
+          timeout --signal=TERM --kill-after=5s 180s xvfb-run -a -s '-screen 0 1280x800x24' npm run test:e2e -- --spec e2e/specs/linux-package.spec.ts
+          readelf -d package-inspect/usr/bin/mosaico | grep NEEDED
+          if ldd package-inspect/usr/bin/mosaico | grep 'not found'; then exit 1; fi
+
+      # Loads the statically linked Sherpa ONNX / ONNX Runtime generation and transcribes a
+      # pinned reference WAV with the smallest catalog model; the test re-checks every SHA-256.
+      - name: Transcribe a reference WAV with the Linux speech runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-small-en-2023-06-26/resolve/e8add5377a6cb7b629b5a0e08d6afe7a73442814
+          dir="$RUNNER_TEMP/stt/zipformer-small-en-int8"
+          mkdir -p "$dir"
+          fetch() {
+            curl -fsSL --retry 3 "$base/$1?download=true" -o "$2"
+            echo "$3  $2" | sha256sum -c -
+          }
+          fetch encoder-epoch-99-avg-1.int8.onnx "$dir/encoder.int8.onnx" 3a6ac78a31cc2c60ca8c1e2e2f43c878fbbcaf051ada4900e0a42ef8ba53d375
+          fetch decoder-epoch-99-avg-1.int8.onnx "$dir/decoder.int8.onnx" f462ab9189ba6f9b2658774e6bf3d651913de54a3833655dc5e093e2f5e4c2b6
+          fetch joiner-epoch-99-avg-1.int8.onnx "$dir/joiner.int8.onnx" 6b183b6ec656e4d3ca6b86d0aeca992dac14df80aae6b416d7c068d0ff2bd4d7
+          fetch tokens.txt "$dir/tokens.txt" 49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb
+          fetch test_wavs/0.wav "$RUNNER_TEMP/stt/reference.wav" 6bc58a4efdf20daac252b6b1502632601a71efe0308f6757dc1eda34891a7e4f
+          MOSAICO_STT_FIXTURES="$RUNNER_TEMP/stt" cargo test --manifest-path src-tauri/Cargo.toml --lib real_stt_zipformer_small -- --ignored --nocapture
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: linux-package-check
+          path: src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+          retention-days: 2
+          if-no-files-found: warn

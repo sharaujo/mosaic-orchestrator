@@ -1,7 +1,15 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -13,7 +21,13 @@ import {
   runRelease,
   withoutRootVersions,
 } from '../../scripts/release.mjs'
-import { releaseState, validateAssets, workflowRelease } from '../../scripts/release-assets.mjs'
+import {
+  assetPaths,
+  expectedKinds,
+  releaseState,
+  validateAssets,
+  workflowRelease,
+} from '../../scripts/release-assets.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const files = [
@@ -402,23 +416,65 @@ describe('draft asset validation and rerun identity', () => {
     ).toThrow()
   })
 
-  it('requires exactly four versioned Windows and Linux x64 assets from 1.7.7', () => {
-    const four = [
+  it('requires exactly the Windows x64 installers and the Linux amd64 DEB from 1.7.7', () => {
+    const three = [
       { name: 'mosAIco_1.7.7_x64-setup.exe', size: 100, sha256: 'a'.repeat(64) },
       { name: 'mosAIco_1.7.7_x64_en-US.msi', size: 200, sha256: 'b'.repeat(64) },
-      { name: 'mosAIco_1.7.7_amd64.AppImage', size: 300, sha256: 'c'.repeat(64) },
       { name: 'mosAIco_1.7.7_amd64.deb', size: 400, sha256: 'd'.repeat(64) },
     ]
-    const uploaded = four.map((file) => ({ ...file, state: 'uploaded', digest: `sha256:${file.sha256}` }))
-    expect(() => validateAssets(uploaded, four, '1.7.7')).not.toThrow()
-    for (const index of [2, 3])
-      expect(() => validateAssets(uploaded.filter((_, i) => i !== index), four, '1.7.7')).toThrow()
-    expect(() => validateAssets([...uploaded, { ...uploaded[2], name: 'extra.AppImage' }], four, '1.7.7')).toThrow()
-    expect(() => validateAssets(uploaded, four.slice(0, 3), '1.7.7')).toThrow()
-    expect(() => validateAssets([{ ...uploaded[0], size: 1 }, ...uploaded.slice(1)], four, '1.7.7')).toThrow()
-    expect(() => validateAssets([{ ...uploaded[0], digest: 'sha256:wrong' }, ...uploaded.slice(1)], four, '1.7.7')).toThrow()
-    expect(() => validateAssets(uploaded, [{ ...four[2], name: 'mosAIco_1.7.8_amd64.AppImage' }, four[0], four[1], four[3]], '1.7.7')).toThrow()
-    expect(() => validateAssets(uploaded, [{ ...four[2], name: 'mosAIco_1.7.7_aarch64.AppImage' }, four[0], four[1], four[3]], '1.7.7')).toThrow()
+    const uploaded = three.map((file) => ({
+      ...file,
+      state: 'uploaded',
+      digest: `sha256:${file.sha256}`,
+    }))
+    const appImage = { name: 'mosAIco_1.7.7_amd64.AppImage', size: 300, sha256: 'c'.repeat(64) }
+    expect(expectedKinds('1.7.6')).toEqual(['.exe', '.msi'])
+    expect(expectedKinds('1.7.7')).toEqual(['.exe', '.msi', '.deb'])
+    expect(expectedKinds('1.8.0')).toEqual(['.exe', '.msi', '.deb'])
+    expect(expectedKinds('2.0.0')).toEqual(['.exe', '.msi', '.deb'])
+    expect(() => validateAssets(uploaded, three, '1.7.7')).not.toThrow()
+    // A missing Windows or Linux job output cannot be published.
+    for (const index of [0, 1, 2])
+      expect(() =>
+        validateAssets(
+          uploaded.filter((_, i) => i !== index),
+          three.filter((_, i) => i !== index),
+          '1.7.7',
+        ),
+      ).toThrow()
+    expect(() => validateAssets(uploaded.slice(0, 2), three, '1.7.7')).toThrow()
+    // The AppImage is not part of this release line and must not slip in.
+    expect(() =>
+      validateAssets(
+        [...uploaded, { ...appImage, state: 'uploaded', digest: `sha256:${appImage.sha256}` }],
+        [...three, appImage],
+        '1.7.7',
+      ),
+    ).toThrow()
+    expect(() =>
+      validateAssets([...uploaded, { ...uploaded[2], name: 'extra.deb' }], three, '1.7.7'),
+    ).toThrow()
+    expect(() =>
+      validateAssets([{ ...uploaded[0], size: 1 }, ...uploaded.slice(1)], three, '1.7.7'),
+    ).toThrow()
+    expect(() =>
+      validateAssets(
+        [uploaded[0], uploaded[1], { ...uploaded[2], digest: 'sha256:wrong' }],
+        three,
+        '1.7.7',
+      ),
+    ).toThrow()
+    expect(() =>
+      validateAssets(
+        [uploaded[0], uploaded[1], { ...uploaded[2], digest: undefined }],
+        three,
+        '1.7.7',
+      ),
+    ).toThrow()
+    for (const name of ['mosAIco_1.7.8_amd64.deb', 'mosAIco_1.7.7_arm64.deb', 'mosAIco_1.7.7.deb'])
+      expect(() =>
+        validateAssets(uploaded, [three[0], three[1], { ...three[2], name }], '1.7.7'),
+      ).toThrow()
   })
 
   it('finds the same draft or published release by exact tag and refuses duplicates', () => {
@@ -589,6 +645,77 @@ describe('workflow draft lifecycle with a simulated GitHub API', () => {
     const { calls, options, fail, state } = workflowFixture()
     fail(point)
     expect(() => workflowRelease('publish', options)).toThrow()
+    expect(state()?.draft).toBe(true)
+    expect(calls.some((call) => call.includes('--draft=false'))).toBe(false)
+  })
+
+  it('publishes from a downloaded artifact directory and refuses symlinked inputs', () => {
+    const { cwd, options, state } = workflowFixture()
+    const directory = join(cwd, 'release-assets')
+    mkdirSync(join(directory, 'windows'), { recursive: true })
+    for (const name of ['mosAIco_1.7.5_x64-setup.exe', 'mosAIco_1.7.5_x64_en-US.msi'])
+      writeFileSync(join(directory, 'windows', name), 'installer')
+    expect(assetPaths(directory)).toHaveLength(2)
+    const env = { ...options.env, ARTIFACT_PATHS: '', RELEASE_ASSET_DIR: 'release-assets' }
+    workflowRelease('publish', { ...options, env })
+    expect(state()?.draft).toBe(false)
+    try {
+      symlinkSync(join(directory, 'windows'), join(directory, 'linked'), 'junction')
+    } catch {
+      return // Creating links can require privileges on some hosts.
+    }
+    expect(() => assetPaths(directory)).toThrow('Symlink')
+  })
+
+  it('uploads by draft ID, replacing a same-name asset, and never publishes', () => {
+    const { cwd, calls, options, state } = workflowFixture()
+    const directory = join(cwd, 'release-upload')
+    mkdirSync(directory)
+    // The fake API lists the Windows installer names; reuse one to exercise replacement.
+    writeFileSync(join(directory, 'mosAIco_1.7.5_x64-setup.exe'), 'installer')
+    const env = { ...options.env, RELEASE_ASSET_DIR: 'release-upload' }
+    workflowRelease('upload', { ...options, env })
+    const remove = calls.findIndex((call) => call.includes('DELETE'))
+    const post = calls.findIndex((call) =>
+      call.some((arg) =>
+        arg.startsWith(
+          'https://uploads.github.com/repos/sharaujo/mosaic-orchestrator/releases/123/assets?name=mosAIco_1.7.5_x64-setup.exe',
+        ),
+      ),
+    )
+    expect(remove).toBeGreaterThanOrEqual(0)
+    expect(post).toBeGreaterThan(remove)
+    expect(calls[post]).toContain(join(directory, 'mosAIco_1.7.5_x64-setup.exe'))
+    expect(calls.some((call) => call.includes('--draft=false'))).toBe(false)
+    expect(calls.some((call) => call.includes('create'))).toBe(false)
+    expect(state()?.draft).toBe(true)
+  })
+
+  it('refuses to upload into a published release or an empty asset directory', () => {
+    const published = workflowFixture(false)
+    const directory = join(published.cwd, 'release-upload')
+    mkdirSync(directory)
+    writeFileSync(join(directory, 'mosAIco_1.7.5_amd64.deb'), 'deb')
+    const env = { ...published.options.env, RELEASE_ASSET_DIR: 'release-upload' }
+    expect(() => workflowRelease('upload', { ...published.options, env })).toThrow('draft')
+    expect(published.calls.some((call) => call.includes('POST'))).toBe(false)
+    const empty = workflowFixture()
+    mkdirSync(join(empty.cwd, 'nothing'))
+    expect(() =>
+      workflowRelease('upload', {
+        ...empty.options,
+        env: { ...empty.options.env, RELEASE_ASSET_DIR: 'nothing' },
+      }),
+    ).toThrow('No release assets')
+  })
+
+  it('keeps the draft when a platform build did not deliver its asset', () => {
+    const { cwd, calls, options, state } = workflowFixture()
+    const directory = join(cwd, 'only-windows-exe')
+    mkdirSync(directory)
+    writeFileSync(join(directory, 'mosAIco_1.7.5_x64-setup.exe'), 'installer')
+    const env = { ...options.env, ARTIFACT_PATHS: '', RELEASE_ASSET_DIR: 'only-windows-exe' }
+    expect(() => workflowRelease('publish', { ...options, env })).toThrow()
     expect(state()?.draft).toBe(true)
     expect(calls.some((call) => call.includes('--draft=false'))).toBe(false)
   })

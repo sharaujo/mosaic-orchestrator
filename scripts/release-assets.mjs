@@ -1,4 +1,4 @@
-/** Workflow-only draft lifecycle. gh is preinstalled on GitHub's Windows runner. */
+/** Workflow-only draft lifecycle. gh is preinstalled on GitHub-hosted runners. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -11,9 +11,15 @@ function ensure(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+/** Windows x64 NSIS/MSI; from 1.7.7 also the Linux amd64 DEB (AppImage is not shipped yet). */
+export function expectedKinds(version) {
+  const [major, minor, patch] = version.split('.').map(Number)
+  const linux = major > 1 || (major === 1 && (minor > 7 || (minor === 7 && patch >= 7)))
+  return linux ? ['.exe', '.msi', '.deb'] : ['.exe', '.msi']
+}
+
 export function validateAssets(assets, expected, version) {
-  const linux = version.split('.').map(Number).reduce((value, part) => value * 1000 + part, 0) >= 1007007
-  const kinds = linux ? ['.exe', '.msi', '.AppImage', '.deb'] : ['.exe', '.msi']
+  const kinds = expectedKinds(version)
   ensure(
     expected.length === kinds.length &&
       kinds.every((kind) => expected.filter((a) => a.name.endsWith(kind)).length === 1),
@@ -26,9 +32,7 @@ export function validateAssets(assets, expected, version) {
       ? '_x64-setup.exe'
       : file.name.endsWith('.msi')
         ? '_x64_en-US.msi'
-        : file.name.endsWith('.AppImage')
-          ? '_amd64.AppImage'
-          : '_amd64.deb'
+        : '_amd64.deb'
     ensure(
       file.name === `mosAIco_${version}${suffix}`,
       `Wrong asset name, version, or architecture: ${file.name}`,
@@ -43,12 +47,13 @@ export function validateAssets(assets, expected, version) {
 }
 
 export function assetPaths(directory) {
-  const walk = (root) => readdirSync(root).flatMap((name) => {
-    const path = join(root, name)
-    const stat = lstatSync(path)
-    ensure(!stat.isSymbolicLink(), `Symlink in release asset directory: ${path}`)
-    return stat.isDirectory() ? walk(path) : [path]
-  })
+  const walk = (root) =>
+    readdirSync(root).flatMap((name) => {
+      const path = join(root, name)
+      const stat = lstatSync(path)
+      ensure(!stat.isSymbolicLink(), `Symlink in release asset directory: ${path}`)
+      return stat.isDirectory() ? walk(path) : [path]
+    })
   return walk(directory)
 }
 
@@ -135,9 +140,41 @@ export function workflowRelease(
     output('release-id', release.id)
     return
   }
-  ensure(mode === 'publish', 'Use prepare or publish.')
+  ensure(['upload', 'publish'].includes(mode), 'Use prepare, upload or publish.')
   const id = env.RELEASE_ID
   ensure(/^\d+$/.test(id ?? ''), 'Missing release ID.')
+  if (mode === 'upload') {
+    // Upload by explicit release ID (never by tag lookup), replacing same-name assets so a
+    // rerun of one platform job converges on its current build. Publication stays separate.
+    const release = api(`releases/${id}`)
+    ensure(
+      release.tag_name === tag && release.draft && !release.prerelease,
+      'Uploads require the expected stable draft.',
+    )
+    const files = assetPaths(resolve(cwd, env.RELEASE_ASSET_DIR ?? ''))
+    ensure(files.length, 'No release assets to upload.')
+    const existing = JSON.parse(
+      gh('api', '--paginate', '--slurp', `repos/${repo}/releases/${id}/assets?per_page=100`),
+    ).flat()
+    for (const file of files) {
+      const name = basename(file)
+      ensure(/^[A-Za-z0-9._-]+$/.test(name), `Unsafe asset name: ${name}`)
+      for (const asset of existing.filter((item) => item.name === name))
+        gh('api', '--method', 'DELETE', `repos/${repo}/releases/assets/${asset.id}`)
+      gh(
+        'api',
+        '--method',
+        'POST',
+        '-H',
+        'Content-Type: application/octet-stream',
+        `https://uploads.github.com/repos/${repo}/releases/${id}/assets?name=${name}`,
+        '--input',
+        file,
+      )
+      log(`Uploaded ${name} to draft ${tag}.`)
+    }
+    return
+  }
   const initial = api(`releases/${id}`)
   ensure(initial.tag_name === tag, 'Release ID belongs to a different tag.')
   if (!initial.draft) {

@@ -13,8 +13,10 @@ development history; v1.7.6 is the first public installer release.
 
 ## [Unreleased]
 
+- Releases now include a Linux x64 `.deb` next to the Windows installers. It is built on Ubuntu 22.04 and depends on the distribution's WebKitGTK 4.1, GTK 3, ALSA, `xclip` and `wl-clipboard`. No AppImage is published yet.
+- The Linux package carries its own third-party notices, original license texts and corresponding source, without the Windows-only Microsoft, NSIS and WiX terms. Releases verify the DEB's metadata and legal payload, and smoke-test it, before publication.
+- The Windows and Linux builds upload into one draft release, and a single final step verifies every asset and the release notes before publishing.
 - Linux clipboard reads now accept the X11 `UTF8_STRING` format produced by `xclip`.
-- Linux DEB packaging now declares ALSA and the X11/Wayland clipboard tools required at runtime.
 
 ## [1.7.6] - 2026-11-20
 

@@ -59,21 +59,24 @@ If the tag push fails after local creation, inspect the local tag and remote sta
 
 ## Step 4 — draft, verify, then publish
 
-The `v*` tag starts `.github/workflows/release.yml`. One Windows x64 job performs this sequence:
+The `v*` tag starts `.github/workflows/release.yml`. Four jobs run in this order:
 
-1. Check out the event SHA, validate all version sources against the triggering tag, require an annotated tag pointing at the checked-out commit and present in `main`, and compare the live remote tag object.
-2. Find the existing release by exact tag, including drafts. An already published release ends the run without uploads, edits, or publication. Require nonempty `docs/releases/<tag>.md` before creating or reusing a draft. Missing notes fail the run; a generic body is never published.
-3. Create a draft with `gh release create --draft --verify-tag` only if none exists. Pass its explicit ID to pinned `tauri-action`, with `releaseDraft: true`, to build/upload only Windows x64 NSIS and MSI bundles.
-4. Require exactly the two current-build installer names, correct version/architecture, uploaded state, and nonzero matching sizes. Compare API SHA-256 digests when supplied, download both assets, and compare their SHA-256 hashes with the local files from this build.
-5. Apply the reviewed notes with `gh release edit --notes-file`, read back the exact body while the release is still a draft, recheck the remote tag, then publish with `gh release edit --draft=false --verify-tag`.
+```text
+tag → prepare (one draft) → windows ┐
+                          → linux   ┴→ publish (single verification and publication)
+```
 
-`scripts/release-assets.mjs` implements these workflow checks using the runner's preinstalled GitHub CLI and its scoped `GITHUB_TOKEN`. All steps before the last publication operation leave the release unpublished on failure. A published release event may trigger GitHub notifications; installer verification and notes application therefore happen before that operation.
+1. **prepare** (Ubuntu) checks out the event SHA, validates all version sources against the triggering tag, requires an annotated tag pointing at the checked-out commit and present in `main`, and compares the live remote tag object. It finds the existing release by exact tag, including drafts. An already published release ends the run: every later job is skipped, so nothing is uploaded, edited or published. It requires nonempty `docs/releases/<tag>.md`, then creates a draft with `gh release create --draft --verify-tag` only if none exists, and outputs that draft's ID.
+2. **windows** (Windows) and **linux** (Ubuntu 22.04) run in parallel against that one ID, so neither can create another release. Windows passes the explicit ID to pinned `tauri-action` with `releaseDraft: true`, builds and uploads the x64 NSIS and MSI installers, and verifies their legal payload. Linux builds only the x64 DEB (`--bundles deb`, no AppImage), verifies its control metadata and legal payload, runs the WebDriver smoke test against the extracted package under Xvfb, and only then uploads it with `release-assets.mjs upload`, which targets the draft by ID and replaces a same-name asset on rerun. Each job also hands its exact files to the final job as a workflow artifact.
+3. **publish** (Ubuntu) needs all three jobs. From v1.7.7 it requires exactly three current-build assets — `mosAIco_<version>_x64-setup.exe`, `mosAIco_<version>_x64_en-US.msi` and `mosAIco_<version>_amd64.deb` (earlier versions: the two Windows installers) — in uploaded state, with matching nonzero sizes and API SHA-256 digests. Any missing, extra or misnamed asset blocks it. It downloads every asset and compares its SHA-256 with the file the build job produced, applies the reviewed notes with `gh release edit --notes-file`, reads back the exact body while the release is still a draft, rechecks the remote tag, then publishes with `gh release edit --draft=false --verify-tag`.
+
+`scripts/release-assets.mjs` implements these workflow checks using the runner's preinstalled GitHub CLI and its scoped `GITHUB_TOKEN`. Only the publish job runs the publication operation, and it starts only after both platform builds succeed. Every earlier failure leaves the release unpublished as a draft. A published release event may trigger GitHub notifications; asset verification and notes application therefore happen before that operation.
 
 ## Reruns and failure recovery
 
 The workflow concurrency group serializes attempts for the same tag without cancelling an upload. It uses the same release ID instead of allowing the build action to discover/create another release. Duplicate releases for a tag cause failure.
 
-Rerun a failed workflow through GitHub Actions. While the release remains a draft, the pinned Tauri action replaces same-name assets with the current build's files. Publication rechecks the entire asset set and downloaded hashes, so stale extra assets, partial uploads, or mismatched files block publication. If publication already completed, a full rerun skips the build and leaves the published release untouched; a retry of the final step also exits without modifying it. A failed upload/build/verification leaves a recoverable draft. Do not manually upload or edit assets while a run is active.
+Rerun a failed workflow through GitHub Actions; "Re-run failed jobs" reuses the prepare job's draft ID, so a failed Linux or Windows build can be retried alone. While the release remains a draft, the pinned Tauri action replaces same-name assets with the current build's files. Publication rechecks the entire asset set and downloaded hashes, so stale extra assets, partial uploads, or mismatched files block publication. If publication already completed, a full rerun skips the build and leaves the published release untouched; a retry of the final step also exits without modifying it. A failed upload/build/verification leaves a recoverable draft. Do not manually upload or edit assets while a run is active.
 
 These safeguards coordinate this workflow; they do not lock out an owner manually changing releases/tags through another client. Moving tags is unsupported, and a changed remote tag fails verification.
 
@@ -83,9 +86,9 @@ Before tagging, write `docs/releases/v<version>.md` for readers of the release p
 
 ## Signing and platform status
 
-`src-tauri/tauri.release.json` disables updater artifact generation. The release workflow also disables updater JSON uploads, does not require signing secrets, does not produce `latest.json`, and does not code-sign Windows installers. Application auto-update remains unconfigured.
+`src-tauri/tauri.release.json` (Windows) and `src-tauri/tauri.release.linux.json` (Linux) disable updater artifact generation. The release workflow also disables updater JSON uploads, does not require signing secrets, does not produce `latest.json`, does not code-sign Windows installers and does not sign the DEB. Application auto-update remains unconfigured.
 
-Linux remains in source and normal Rust CI, but Linux binaries are temporarily unavailable while the GTK/WebKitGTK dependency chain is reviewed. No macOS binaries are built. Before public macOS distribution, see [platform readiness](PLATFORM_READINESS.md) for native validation, Developer ID signing, notarization, and Ghostty preparation. Automatic updates require separate implementation and verification.
+Linux ships as a DEB only. The AppImage is deliberately not built: it would bundle the distribution's LGPL desktop libraries, which needs a separate source-delivery arrangement. No macOS binaries are built. Before public macOS distribution, see [platform readiness](PLATFORM_READINESS.md) for native validation, Developer ID signing, notarization, and Ghostty preparation. Automatic updates require separate implementation and verification.
 
 ## Checklist
 
@@ -114,10 +117,22 @@ installer. The installed paths are `<INSTALLDIR>/THIRD-PARTY-NOTICES.md` and
 The existing Windows `releaseScript.test.ts` CRLF/shebang baseline remains a
 separate follow-up and must not be confused with a legal-payload validation failure.
 
+Linux has its own legal profile: [THIRD-PARTY-NOTICES-LINUX.md](../THIRD-PARTY-NOTICES-LINUX.md)
+and `THIRD_PARTY_LICENSES_LINUX/`, generated on Linux with
+`node scripts/license-inventory.mjs --profile linux`. It carries none of the Windows-only
+WebView2, NSIS, WiX or MSVC terms, and the validator rejects them if they return. Normal CI runs
+the offline `--check --source-only --profile linux` check next to the Windows one. The
+`Linux package check` workflow builds the release DEB on pull requests that touch the Linux
+release path, inspects it with
+`node scripts/license-distribution.mjs check --profile linux --artifacts <deb>` (which uses
+`dpkg-deb` and never installs it), smoke-tests the extracted package, and transcribes a pinned
+reference WAV through the statically linked Sherpa ONNX runtime. The DEB installs
+`/usr/lib/mosAIco/THIRD-PARTY-NOTICES.md` and `/usr/lib/mosAIco/THIRD_PARTY_LICENSES/`.
+
 1. Validate the changes with `npm test`, `npm run build`, and the applicable Rust checks.
 2. Review changelog and version-specific notes; confirm clean, synchronized `main` and official origin.
 3. Preview preparation; with authorization, prepare locally and review the single commit.
 4. With authorization, push the release branch and open the normal PR; satisfy protection and merge.
 5. Synchronize local main and wait for successful CI on its exact SHA.
 6. Preview tagging; with authorization, push only the annotated tag.
-7. Confirm the workflow verified both Windows installers and applied notes before publication.
+7. Confirm the workflow verified both Windows installers and the Linux DEB, and applied notes before publication.
