@@ -78,6 +78,8 @@ The workflow concurrency group serializes attempts for the same tag without canc
 
 Rerun a failed workflow through GitHub Actions; "Re-run failed jobs" reuses the prepare job's draft ID, so a failed Linux or Windows build can be retried alone. While the release remains a draft, the pinned Tauri action replaces same-name assets with the current build's files. Publication rechecks the entire asset set and downloaded hashes, so stale extra assets, partial uploads, or mismatched files block publication. If publication already completed, a full rerun skips the build and leaves the published release untouched; a retry of the final step also exits without modifying it. A failed upload/build/verification leaves a recoverable draft. Do not manually upload or edit assets while a run is active.
 
+GitHub's release list can briefly lag behind a release creation. After creating the draft, prepare lists releases again for about 30 seconds with increasing delays; it never creates a second draft. If the draft still does not appear, the job fails and "Re-run failed jobs" finds and reuses the draft that was created.
+
 These safeguards coordinate this workflow; they do not lock out an owner manually changing releases/tags through another client. Moving tags is unsupported, and a changed remote tag fails verification.
 
 ## Release notes

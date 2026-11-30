@@ -13,6 +13,8 @@ development history; v1.7.6 is the first public installer release.
 
 ## [Unreleased]
 
+- The release workflow now waits briefly for a newly created draft to appear in GitHub's release list, instead of failing on the first lookup.
+
 ## [1.7.7] - 2026-11-29
 
 - Releases now include a Linux x64 `.deb` next to the Windows installers. It is built on Ubuntu 22.04 and depends on the distribution's WebKitGTK 4.1, GTK 3, ALSA, libbz2, D-Bus, `xclip` and `wl-clipboard`. No AppImage is published yet.

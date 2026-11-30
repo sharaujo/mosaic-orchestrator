@@ -71,6 +71,7 @@ export function workflowRelease(
     exec = (command, args) =>
       execFileSync(command, args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim(),
     log = console.log,
+    sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   } = {},
 ) {
   const tag = env.GITHUB_REF_NAME
@@ -101,10 +102,15 @@ export function workflowRelease(
   if (mode === 'prepare') {
     assertTag()
     git('merge-base', '--is-ancestor', 'HEAD', 'origin/main')
-    const pages = JSON.parse(
-      gh('api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`),
-    )
-    let release = releaseState(pages.flat(), tag)
+    // Drafts must be found by listing releases rather than by the tag endpoint.
+    const listRelease = () =>
+      releaseState(
+        JSON.parse(
+          gh('api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`),
+        ).flat(),
+        tag,
+      )
+    let release = listRelease()
     if (release && !release.draft) {
       log(`${tag} is already published; rerun leaves it unchanged.`)
       output('published', 'true')
@@ -127,13 +133,11 @@ export function workflowRelease(
         '--notes-file',
         notesPath,
       )
-      // Drafts must be found by listing releases rather than by the tag endpoint.
-      release = releaseState(
-        JSON.parse(
-          gh('api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`),
-        ).flat(),
-        tag,
-      )
+      // The release list can lag behind a create; wait for the new draft, never create again.
+      for (let attempt = 1; !release && attempt <= 6; attempt++) {
+        if (attempt > 1) sleep(2000 * (attempt - 1))
+        release = listRelease()
+      }
     }
     ensure(release?.draft, 'Expected a draft release.')
     output('published', 'false')
